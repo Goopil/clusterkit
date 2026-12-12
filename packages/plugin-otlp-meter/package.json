@@ -59,9 +59,9 @@
   "peerDependencies": {
     "@goopil/clusterkit": "workspace:^",
     "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/resources": "^2.0.0",
+    "@opentelemetry/resources": "^2.0.0 || ^3.0.0",
     "@opentelemetry/semantic-conventions": "^1.30.0",
-    "@opentelemetry/sdk-metrics": "^2.0.0"
+    "@opentelemetry/sdk-metrics": "^2.0.0 || ^3.0.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/exporter-metrics-otlp-http": {
@@ -81,7 +81,7 @@
     "@opentelemetry/exporter-metrics-otlp-grpc": "^0.301.2",
     "@opentelemetry/host-metrics": "^0.40.0",
     "@opentelemetry/otlp-transformer": "^0.301.2",
-    "@opentelemetry/resources": "^2.12.1",
+    "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-metrics": "^3.1.2",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@types/node": "catalog:",
