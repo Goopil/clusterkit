@@ -1,5 +1,11 @@
 # @goopil/clusterkit-otlp-meter
 
+## 1.5.0
+
+### Minor Changes
+
+- [#290](https://github.com/Goopil/clusterkit/pull/290) [`459c952`](https://github.com/Goopil/clusterkit/commit/459c952d874c9d164ed575e448a8b6520b9a18fc) Thanks [@Goopil](https://github.com/Goopil)! - Support OpenTelemetry SDK 3.x: widen the `@opentelemetry/resources` and `@opentelemetry/sdk-metrics` peer ranges to `^2.0.0 || ^3.0.0` and develop against 3.x.
+
 ## 1.4.1
 
 ### Patch Changes
