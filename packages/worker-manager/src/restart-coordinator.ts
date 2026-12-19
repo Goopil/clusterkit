@@ -13,8 +13,7 @@ export const MAX_CONSECUTIVE_FORK_FAILURES = 3;
  * refill queued after resetCircuitBreaker() (no worker actually crashed).
  */
 export type RestartQueueEntry =
-  | { kind: "refill" }
-  | { kind: "crash"; workerId: number; code: number | null; signal: string | null };
+  { kind: "refill" } | { kind: "crash"; workerId: number; code: number | null; signal: string | null };
 
 /** Dependencies injected by the Orchestrator. */
 export interface RestartCoordinatorDeps {
