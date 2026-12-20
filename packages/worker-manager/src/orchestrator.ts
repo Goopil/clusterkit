@@ -27,6 +27,9 @@ import { WorkerManager } from "./worker-manager";
 /** Upper bound applied to WEB_CONCURRENCY to guard against fork bombs from inherited env vars. */
 const MAX_AUTO_WORKERS = 256;
 
+/** Grace given to async log transports to flush before a drained primary hard-exits (#497). */
+const DRAIN_HARD_EXIT_GRACE_MS = 1_000;
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -68,6 +71,7 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
   private hasForked = false;
   private localShutdownInProgress = false;
   private cachedAutoWorkerCount?: number;
+  private drainFailureHandled = false;
 
   // Recycle reason for the in-flight recycle (worker:recycle payload); absent = maxAge
   private readonly recycleReasons = new Map<number, RecycleReason>();
@@ -645,13 +649,18 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
 
     // Legible death: a natural drain with a failure exit code means the fleet
     // was lost and unrecoverable (breaker tripped or fork environment dead).
-    // Make the reason explicit for supervisors and on-call operators.
+    // Log the reason once, then hard exit after a short grace (#497): an
+    // async log write re-arms the drained loop, so waiting for the drain
+    // floods the logs instead of terminating the process.
     process.on("beforeExit", (code) => {
-      if (code === 1) {
-        this.log?.error(
-          "Primary event loop drained with a failure exit code — fleet unrecoverable, exiting for supervisor restart",
-        );
-      }
+      if (code !== 1 || this.drainFailureHandled) return;
+      this.drainFailureHandled = true;
+      this.log?.error(
+        "Primary event loop drained with a failure exit code — fleet unrecoverable, exiting for supervisor restart",
+      );
+      // Ref'd by default: it keeps the loop alive past this drain, ending any
+      // echo, and the grace lets in-flight async writes flush before the exit.
+      setTimeout(() => process.exit(1), DRAIN_HARD_EXIT_GRACE_MS);
     });
 
     this.log?.info("Primary started", { workerCount });
@@ -856,8 +865,10 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     // Cleanup worker manager
     this.workerManager.dispose();
 
-    // Exit
-    if (!shutdownTimedOut) {
+    // Exit — never mask a recorded failure (empty fleet, breaker trip,
+    // shutdown error) behind a clean exit code: supervisors rely on it to
+    // fail fast instead of waiting for a healthcheck rollback (#497).
+    if (!shutdownTimedOut && process.exitCode !== 1) {
       process.exitCode = 0;
     }
   }

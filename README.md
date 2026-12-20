@@ -73,7 +73,9 @@ What you just got:
 
 - **Kernel-level load balancing** — workers bind the same port with `SO_REUSEPORT` and the kernel distributes
   connections; no primary-as-proxy bottleneck.
-- **Crash recovery** — exponential backoff with a sliding-window circuit breaker.
+- **Crash recovery** — exponential backoff with a sliding-window circuit breaker. When nothing is left to recover
+  (breaker tripped on an empty fleet), the primary logs the reason once and hard-exits with code 1 after a short
+  grace; a graceful shutdown never masks a recorded failure behind exit code 0.
 - **Graceful shutdown** — per-worker ACK protocol with `SIGTERM → SIGINT → SIGKILL` escalation.
 
 ## Level 1 — Ready to deploy

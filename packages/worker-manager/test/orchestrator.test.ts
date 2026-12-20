@@ -1930,6 +1930,9 @@ describe("Orchestrator", () => {
   // an event-loop hold keeps the primary alive while the restart queue forks
   // replacements — recovery clears the flag. The loop only drains (exit 1)
   // when no more forks are coming: breaker trip or unrecoverable fork env.
+  // A drained loop with a failure exit code logs the reason once and hard
+  // exits after a short grace (#497) — an async log write re-arms the drained
+  // loop, so waiting for the drain floods the logs instead of terminating.
   // --------------------------------------------------------------------------
   describe("exit code protocol", () => {
     async function setupPrimary(workerCount: number | "auto" = 2, extra = {}) {
@@ -1988,14 +1991,15 @@ describe("Orchestrator", () => {
       expect(process.exitCode).toBe(1);
 
       // Operator-initiated shutdown while the hold is armed: it must not
-      // delay the graceful exit past the shutdown sequence (#79 regression guard).
+      // delay the graceful exit past the shutdown sequence (#79 regression
+      // guard) — and the recorded failure must survive it (#497).
       for (const w of Object.values(mockCluster.workers)) {
         w.autoExitOnDisconnect = true;
       }
       const shutdownPromise = orch.shutdownPrimary("SIGTERM");
       await vi.runAllTimersAsync();
       await shutdownPromise;
-      expect(process.exitCode).toBe(0);
+      expect(process.exitCode).toBe(1);
       expect(orch.getMetrics().workerRestarts).toBe(0); // no forks after shutdown started
     });
 
@@ -2021,6 +2025,38 @@ describe("Orchestrator", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("logs the drain reason once and hard-exits after the grace when the drained loop carries a failure exit code (#497)", async () => {
+      const error = vi.fn();
+      vi.useFakeTimers();
+      await setupPrimary(2, {
+        restart: { backoffMs: 1_000, crashThreshold: 2, crashWindowMs: 60_000 },
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Trip the breaker on an empty fleet: the primary is unrecoverable.
+      const fleet = Object.values(mockCluster.workers);
+      for (const w of fleet) {
+        mockCluster.emit("exit", w, 1, null);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(process.exitCode).toBe(1);
+
+      // The loop drains and Node emits beforeExit — repeatedly, since an
+      // async log write re-arms the drained loop (#497: 88k echoed lines).
+      process.emit("beforeExit", process.exitCode);
+      process.emit("beforeExit", process.exitCode);
+
+      // The reason is logged once, then a ref'd timer hard-exits with the
+      // failure code after the grace instead of waiting for a drain the
+      // logging itself prevents. (The shared logger also carries the
+      // coordinator's breaker-trip line — count only the drain reason.)
+      await vi.advanceTimersByTimeAsync(1_000);
+      const drainReasons = error.mock.calls.filter(([msg]) => String(msg).includes("fleet unrecoverable"));
+      expect(drainReasons).toHaveLength(1);
+      expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
     it("sets exit code 1 on breaker trip and resets it to 0 via resetCircuitBreaker()", async () => {
       const orch = await setupPrimary(2, {
         restart: { backoffMs: 0, crashThreshold: 2, crashWindowMs: 60_000 },
@@ -2042,7 +2078,7 @@ describe("Orchestrator", () => {
       expect(orch.getMetrics().activeWorkers).toBe(2);
     });
 
-    it("keeps a graceful shutdown at exit code 0 even after a breaker trip", async () => {
+    it("keeps the recorded failure exit code 1 through a graceful shutdown after a breaker trip (#497)", async () => {
       vi.useFakeTimers();
       const orch = await setupPrimary(2, {
         restart: { backoffMs: 0, crashThreshold: 2, crashWindowMs: 60_000 },
@@ -2056,14 +2092,15 @@ describe("Orchestrator", () => {
       }
       expect(process.exitCode).toBe(1);
 
-      // An operator-triggered graceful shutdown still exits cleanly
+      // An operator-triggered graceful shutdown still completes without
+      // delay, but must not mask the failure behind a clean exit code.
       for (const w of Object.values(mockCluster.workers)) {
         w.autoExitOnDisconnect = true;
       }
       const shutdownPromise = orch.shutdownPrimary("SIGTERM");
       await vi.runAllTimersAsync();
       await shutdownPromise;
-      expect(process.exitCode).toBe(0);
+      expect(process.exitCode).toBe(1);
     });
   });
 
