@@ -89,6 +89,19 @@ const { ready, live } = orchestrator.getHealth();
 // ready = false during shutdown, after a circuit-breaker trip, or via setNotReady()
 ```
 
+**Replacement safety.** Recycles and hot restarts never take down a healthy worker: a replacement that crashes or hangs
+at boot cancels the recycle and the old worker keeps serving (`worker:replacement-failed` event). For workers with slow
+initialization, opt in to the readiness handshake so the old worker is only drained once the replacement signals
+`ctx.ready()`:
+
+```ts
+const orchestrator = new Orchestrator({
+  restart: { readinessTimeoutMs: 30_000 },
+});
+```
+
+Details: [core README](./packages/worker-manager/README.md#replacement-fail-safe-and-readiness-handshake).
+
 **Shutdown budget.** Set `shutdown.timeoutMs` below your platform's grace period (for example Kubernetes
 `terminationGracePeriodSeconds`) so escalation to `SIGKILL` happens inside the budget:
 
