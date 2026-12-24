@@ -218,4 +218,65 @@ describe("DrainCoordinator", () => {
 
     expect(oldWorker.isConnected()).toBe(true);
   });
+
+  it("ignores a late online after the recycle was cancelled by a replacement crash", async () => {
+    const { drainer } = makeDrainer();
+    const oldWorker = stuckWorker(1);
+    const newWorker = new MockWorker(2);
+
+    drainer.recycle(oldWorker, newWorker);
+    newWorker.emit("exit", 1, null); // cancel
+    newWorker.emit("online"); // late — must be a no-op
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(oldWorker.isConnected()).toBe(true); // never drained
+  });
+
+  it("replacementReady without an armed gate is a no-op", async () => {
+    const { drainer } = makeDrainer({ readinessTimeoutMs: 10_000 });
+    const oldWorker = stuckWorker(1);
+    const newWorker = new MockWorker(2);
+
+    drainer.recycle(oldWorker, newWorker);
+    newWorker.emit("online");
+
+    drainer.replacementReady(999); // unknown worker
+    await vi.advanceTimersByTimeAsync(0);
+    expect(oldWorker.isConnected()).toBe(true); // untouched
+
+    drainer.replacementReady(newWorker.id);
+    drainer.replacementReady(newWorker.id); // second signal — gate already consumed
+    await vi.advanceTimersByTimeAsync(0);
+    expect(oldWorker.isConnected()).toBe(false); // drained exactly once
+    expect(oldWorker.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles the bounded wait via the grace period when SIGKILL produces no exit", async () => {
+    const { metrics, drainer } = makeDrainer();
+    // The worker ignores signals entirely: no exit event ever fires from the kill.
+    const worker = stuckWorker(1);
+    worker.process.kill.mockImplementation(() => true);
+
+    const wait = drainer.awaitBoundedWorkerExit(worker);
+    await vi.advanceTimersByTimeAsync(6_500); // budget elapses → SIGKILL
+    expect(worker.process.kill).toHaveBeenCalledWith("SIGKILL");
+    expect(metrics.forcedKills).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2_000); // grace period settles the wait
+    await wait;
+    expect(worker.listenerCount("exit")).toBe(0); // listeners cleaned up
+  });
+
+  it("does not disconnect an old worker that died before the replacement came online", () => {
+    const { drainer } = makeDrainer();
+    const oldWorker = stuckWorker(1);
+    const newWorker = new MockWorker(2);
+
+    drainer.recycle(oldWorker, newWorker);
+    oldWorker.exit(1); // the old worker crashes on its own while the replacement boots
+    newWorker.emit("online");
+
+    expect(oldWorker.disconnect).not.toHaveBeenCalled(); // already dead — nothing to drain
+    expect(newWorker.isConnected()).toBe(true); // replacement untouched
+  });
 });
