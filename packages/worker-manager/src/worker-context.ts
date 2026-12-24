@@ -38,11 +38,19 @@ export interface WorkerStartContext {
    * `orchestrator.registerOnShutdown(cb)`.
    */
   shutdown(cb: (signal: string) => void | Promise<void>): void;
+  /**
+   * Signal that this worker is ready to serve traffic. Honoured when
+   * `restart.readinessTimeoutMs > 0`: the worker being replaced is only
+   * drained once its replacement has signalled ready (or at the ceiling).
+   * Without the handshake configured this is a harmless no-op IPC message.
+   */
+  ready(): void;
 }
 
 export function createWorkerStartContext(options: {
   reusePort: boolean;
   registerShutdown: (cb: (signal: string) => void | Promise<void>) => void;
+  signalReady: () => void;
 }): WorkerStartContext {
   const { reusePort, registerShutdown } = options;
 
@@ -64,5 +72,6 @@ export function createWorkerStartContext(options: {
       return target.listen(buildListenOptions(opts)) as ReturnType<T["listen"]>;
     },
     shutdown: registerShutdown,
+    ready: options.signalReady,
   };
 }

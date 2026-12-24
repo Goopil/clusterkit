@@ -1,7 +1,7 @@
 import cluster, { type Worker } from "node:cluster";
 import { EventEmitter } from "node:events";
 import { CrashTracker } from "./crash-tracker";
-import { DrainCoordinator } from "./drain-coordinator";
+import { DrainCoordinator, type RecycleHandle } from "./drain-coordinator";
 import { HealthMonitor } from "./health-monitor";
 import { withLoggerPrefix } from "./logger";
 import { detectReusePortSupport, getPlatformCapabilities, type PlatformCapabilities } from "./platform";
@@ -58,6 +58,7 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
   // IPC message types
   private readonly shutdownType: string;
   private readonly shutdownAckType: string;
+  private readonly readyType: string;
 
   // Cluster module reference (injectable for tests)
   private readonly clusterRef: typeof cluster;
@@ -75,6 +76,11 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
 
   // Recycle reason for the in-flight recycle (worker:recycle payload); absent = maxAge
   private readonly recycleReasons = new Map<number, RecycleReason>();
+
+  // In-flight recycles: replacement worker id → old worker id. A replacement
+  // that exits before settling its recycle is a replacement failure, not a
+  // fleet crash — the old worker stays in service.
+  private readonly pendingReplacements = new Map<number, number>();
 
   // Workers that reached `online` — a crash without it is a boot failure
   private readonly onlineWorkerIds = new Set<number>();
@@ -116,6 +122,7 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     this.clusterRef = this.cfg.clusterModule ?? cluster;
     this.shutdownType = `${this.cfg.shutdown.messagePrefix}:shutdown`;
     this.shutdownAckType = `${this.cfg.shutdown.messagePrefix}:shutdown-ack`;
+    this.readyType = `${this.cfg.shutdown.messagePrefix}:ready`;
     this.crashTracker = new CrashTracker(this.cfg.restart.crashThreshold, this.cfg.restart.crashWindowMs);
 
     // Initialize services
@@ -138,7 +145,13 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     this.workerManager.setupEventHandlers(
       (worker) => this.handleWorkerOnline(worker),
       (worker, code, signal) => this.handleWorkerExit(worker, code, signal),
-      (worker, msg) => this.healthMonitor.onWorkerMessage(worker.id, worker.process.pid ?? 0, msg),
+      (worker, msg) => {
+        if (isTypedMessage(msg, this.readyType)) {
+          this.drainCoordinator.replacementReady(worker.id);
+          return;
+        }
+        this.healthMonitor.onWorkerMessage(worker.id, worker.process.pid ?? 0, msg);
+      },
     );
 
     this.shutdownCoordinator.setupCallbacks(
@@ -568,7 +581,11 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
       // a recycling mark for a worker that is still alive and serving.
       this.workerManager.markForRecycling(oldWorker.id);
 
-      this.handleWorkerRecycle(oldWorker, newWorker);
+      const recycle = this.handleWorkerRecycle(oldWorker, newWorker);
+
+      // A cancelled recycle (replacement failed) leaves the old worker in
+      // service: do not wait for its exit and do not count it as restarted.
+      if (await recycle.settled) continue;
 
       await this.drainCoordinator.awaitBoundedWorkerExit(oldWorker);
 
@@ -715,6 +732,27 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
       return;
     }
 
+    // A failed replacement: the drain coordinator left its old worker in
+    // service — cancel the recycle instead of queueing a duplicate fork.
+    const replacedWorkerId = this.pendingReplacements.get(worker.id);
+    if (replacedWorkerId !== undefined) {
+      this.pendingReplacements.delete(worker.id);
+      const oldStillServing = this.workerManager.getActiveWorkers().some((w) => w.id === replacedWorkerId);
+      if (oldStillServing) {
+        this.workerManager.unmarkRecycling(replacedWorkerId);
+        this.restartCoordinator.recordReplacementFailure();
+        this.safeEmit("worker:replacement-failed", {
+          oldWorkerId: replacedWorkerId,
+          replacementWorkerId: worker.id,
+          pid: worker.process.pid ?? 0,
+        });
+        this.recomputeFleetHealth();
+        return;
+      }
+      // The old worker died too: the normal crash path below is the only
+      // remaining way to restore capacity.
+    }
+
     // Capacity just changed (the exited worker was already untracked) — both
     // the graceful and the crash path below must re-evaluate fleet health.
     this.recomputeFleetHealth();
@@ -784,15 +822,21 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     }, this.cfg.health.degradedAfterMs).unref();
   }
 
-  private handleWorkerRecycle(oldWorker: Worker, newWorker: Worker): void {
+  private handleWorkerRecycle(oldWorker: Worker, newWorker: Worker): RecycleHandle {
     const ageMs = this.workerManager.getWorkerAge(oldWorker.id);
     const reason = this.recycleReasons.get(oldWorker.id) ?? "maxAge";
     this.recycleReasons.delete(oldWorker.id);
     // Draining fires at the recycle decision — before the network drain starts —
-    // so listeners can stop routing new work to this worker immediately.
+    // so listeners can stop routing new work to this worker immediately. A
+    // later worker:replacement-failed event means the recycle was cancelled.
     this.safeEmit("worker:draining", { workerId: oldWorker.id, pid: oldWorker.process.pid ?? 0, reason });
     this.safeEmit("worker:recycle", { workerId: oldWorker.id, pid: oldWorker.process.pid ?? 0, ageMs, reason });
-    this.drainCoordinator.recycle(oldWorker, newWorker);
+    this.pendingReplacements.set(newWorker.id, oldWorker.id);
+    return this.drainCoordinator.recycle(oldWorker, newWorker, (cancelled) => {
+      // On success the replacement becomes a normal worker; on failure the
+      // cleanup below in handleWorkerExit owns the map entry.
+      if (!cancelled) this.pendingReplacements.delete(newWorker.id);
+    });
   }
 
   // The monitor spends its rss one-shot before the outcome is known: a declined
@@ -822,6 +866,8 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     this.restartCoordinator.releaseEmptyFleetHold(); // never delay a graceful exit (#79)
     this.workerManager.stopRecycling();
     this.healthMonitor.stop();
+    this.drainCoordinator.settleAllForShutdown();
+    this.pendingReplacements.clear();
 
     // Clear fleet health hysteresis state: no degraded/recovered after shutdown
     if (this.degradedTimer) clearTimeout(this.degradedTimer);
@@ -946,6 +992,13 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
       createWorkerStartContext({
         reusePort,
         registerShutdown: (cb) => this.registerOnShutdown(cb),
+        signalReady: () => {
+          try {
+            process.send?.({ type: this.readyType });
+          } catch {
+            /* IPC channel closed — the primary falls back to the ceiling */
+          }
+        },
       }),
     );
   }

@@ -60,8 +60,10 @@ Related support modules:
 - `restart-coordinator.ts` — `RestartCoordinator`: crash-restart machinery (restart queue,
   exponential backoff, fork-failure accounting, breaker reactions). Owns failure exit codes;
   the Orchestrator owns recovery (`exitCode = 0`, `health.ready = true`).
-- `drain-coordinator.ts` — bounded drain of replaced workers (IPC shutdown → disconnect →
-  SIGTERM → SIGKILL), shared by age-based recycling and hot restarts.
+- `drain-coordinator.ts` — bounded drain of replaced workers (IPC shutdown → disconnect → SIGTERM → SIGKILL), shared by
+  age-based recycling and hot restarts. A replacement that fails (exit before ready, boot hang) cancels the recycle: the
+  old worker stays in service (bookkeeping in `handleWorkerExit` via `pendingReplacements`). Optional readiness
+  handshake: `restart.readinessTimeoutMs` + worker `ctx.ready()` IPC gate the drain.
 - `health-monitor.ts` — `HealthMonitor`: worker-side health heartbeat over IPC, primary-side health registry feeding
   the opt-in RSS/wedged recycle policies.
 - `validation.ts` — config validation and defaulting → `ResolvedConfig` (`workers.env`, `workers.execArgv`, and

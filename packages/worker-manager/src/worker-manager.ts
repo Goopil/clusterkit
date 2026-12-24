@@ -147,6 +147,11 @@ export class WorkerManager {
     return this.recyclingWorkerIds.has(workerId);
   }
 
+  /** Clear a recycling mark — the recycle was cancelled (replacement failed). */
+  unmarkRecycling(workerId: number): void {
+    this.recyclingWorkerIds.delete(workerId);
+  }
+
   /**
    * Immediately recycle one worker (RSS limit or wedged detection): mark it,
    * fork the replacement now, hand both to onRecycle (bounded drain of the old
