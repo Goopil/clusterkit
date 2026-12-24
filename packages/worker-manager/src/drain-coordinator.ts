@@ -62,7 +62,7 @@ export class DrainCoordinator {
    * drain anyway) events, with a bounded failsafe for a replacement that
    * never reaches either.
    */
-  recycle(oldWorker: Worker, newWorker: Worker): RecycleHandle {
+  recycle(oldWorker: Worker, newWorker: Worker, onSettled?: (cancelled: boolean) => void): RecycleHandle {
     let settled = false;
     let replacementOnline = false;
     let readinessTimer: NodeJS.Timeout | undefined;
@@ -79,6 +79,7 @@ export class DrainCoordinator {
       if (readinessTimer) clearTimeout(readinessTimer);
       this.awaitingReady.delete(newWorker.id);
       settle(cancelled);
+      onSettled?.(cancelled);
     };
 
     const drainOldWorker = (): void => {

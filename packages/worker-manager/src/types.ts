@@ -208,6 +208,11 @@ export interface OrchestratorEvents {
   "worker:health": [data: WorkerHealthReport];
   "worker:wedged": [data: { workerId: number; pid: number; silentMs: number }];
   "worker:quarantined": [data: { consecutiveBootFailures: number }];
+  /** A replacement worker failed before taking over (crashed, or killed at
+   * boot after hanging): its old worker was left in service and the recycle
+   * was cancelled. Listeners that stopped routing work at `worker:draining`
+   * can resume routing on this event. */
+  "worker:replacement-failed": [data: { oldWorkerId: number; replacementWorkerId: number; pid: number }];
   "fleet:degraded": [data: { target: number; active: number }];
   "fleet:recovered": [data: { target: number; active: number; degradedDurationMs: number }];
 }
