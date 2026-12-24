@@ -55,6 +55,7 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
   // IPC message types
   private readonly shutdownType: string;
   private readonly shutdownAckType: string;
+  private readonly readyType: string;
 
   // Cluster module reference (injectable for tests)
   private readonly clusterRef: typeof cluster;
@@ -117,6 +118,7 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     this.clusterRef = this.cfg.clusterModule ?? cluster;
     this.shutdownType = `${this.cfg.shutdown.messagePrefix}:shutdown`;
     this.shutdownAckType = `${this.cfg.shutdown.messagePrefix}:shutdown-ack`;
+    this.readyType = `${this.cfg.shutdown.messagePrefix}:ready`;
     this.crashTracker = new CrashTracker(this.cfg.restart.crashThreshold, this.cfg.restart.crashWindowMs);
 
     // Initialize services
@@ -139,7 +141,13 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
     this.workerManager.setupEventHandlers(
       (worker) => this.handleWorkerOnline(worker),
       (worker, code, signal) => this.handleWorkerExit(worker, code, signal),
-      (worker, msg) => this.healthMonitor.onWorkerMessage(worker.id, worker.process.pid ?? 0, msg),
+      (worker, msg) => {
+        if (isTypedMessage(msg, this.readyType)) {
+          this.drainCoordinator.replacementReady(worker.id);
+          return;
+        }
+        this.healthMonitor.onWorkerMessage(worker.id, worker.process.pid ?? 0, msg);
+      },
     );
 
     this.shutdownCoordinator.setupCallbacks(
@@ -973,6 +981,13 @@ export class Orchestrator extends EventEmitter<OrchestratorEvents> {
       createWorkerStartContext({
         reusePort,
         registerShutdown: (cb) => this.registerOnShutdown(cb),
+        signalReady: () => {
+          try {
+            process.send?.({ type: this.readyType });
+          } catch {
+            /* IPC channel closed — the primary falls back to the ceiling */
+          }
+        },
       }),
     );
   }

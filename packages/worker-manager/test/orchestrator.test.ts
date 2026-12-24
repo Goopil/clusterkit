@@ -1404,6 +1404,29 @@ describe("Orchestrator", () => {
       expect(restartCompleteEvents).toHaveLength(2);
     });
 
+    it("readiness handshake: old worker drains only after the replacement signals ready", async () => {
+      vi.useFakeTimers();
+      const orchestrator = await setupPrimary(1, {
+        restart: { readinessTimeoutMs: 5_000 },
+        ...FAST_SHUTDOWN,
+      });
+
+      const oldWorker = mockCluster.workers[1]!;
+      oldWorker.autoExitOnDisconnect = true;
+
+      const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "ready-test" });
+      await vi.advanceTimersByTimeAsync(0); // replacement forks + comes online
+
+      const replacementId = Math.max(...Object.keys(mockCluster.workers).map(Number));
+      expect(oldWorker.isConnected()).toBe(true); // gate holds
+
+      // The replacement signals readiness over IPC.
+      mockCluster.workers[replacementId]!.emit("message", { type: "__wm:ready" });
+      expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
+
+      expect(oldWorker.isDead()).toBe(true); // drained after ready
+    });
+
     it("SIGKILLs a hung replacement, not the old worker", async () => {
       vi.useFakeTimers();
       const orchestrator = await setupPrimary(2, FAST_SHUTDOWN);

@@ -117,8 +117,10 @@ export class DrainCoordinator {
       cancelRecycle(false);
     });
 
-    // Drain the old worker once the replacement is online (readiness
-    // handshake disabled — see the readiness gate for the opt-in variant).
+    // Drain the old worker once the replacement is online — gated on the
+    // explicit ready signal when the readiness handshake is enabled, with the
+    // configured ceiling for apps that never signal (non-adopting or wedged
+    // at init).
     newWorker.once("online", () => {
       replacementOnline = true;
       if (this.isShuttingDown()) {
@@ -126,6 +128,20 @@ export class DrainCoordinator {
         return;
       }
       if (settled) return;
+      if (this.cfg.restart.readinessTimeoutMs > 0) {
+        const timer = setTimeout(() => {
+          this.log?.warn("Replacement never signalled ready in time — draining old worker anyway", {
+            workerId: oldWorker.id,
+            newWorkerId: newWorker.id,
+          });
+          this.awaitingReady.delete(newWorker.id);
+          drainOldWorker();
+        }, this.cfg.restart.readinessTimeoutMs);
+        timer.unref();
+        readinessTimer = timer;
+        this.awaitingReady.set(newWorker.id, { drain: drainOldWorker, timer });
+        return;
+      }
       drainOldWorker();
     });
 
@@ -154,6 +170,15 @@ export class DrainCoordinator {
    * hang past shutdown initiation. */
   settleAllForShutdown(): void {
     for (const finish of [...this.inFlightRecycles.values()]) finish(true);
+  }
+
+  /** A replacement signalled readiness: drain the old worker it replaces. */
+  replacementReady(replacementWorkerId: number): void {
+    const gate = this.awaitingReady.get(replacementWorkerId);
+    if (!gate) return;
+    this.awaitingReady.delete(replacementWorkerId);
+    clearTimeout(gate.timer);
+    gate.drain();
   }
 
   /**
