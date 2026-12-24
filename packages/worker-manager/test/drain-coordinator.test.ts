@@ -64,15 +64,18 @@ describe("DrainCoordinator", () => {
     expect(oldWorker.disconnect).toHaveBeenCalledTimes(1);
   });
 
-  it("drains the old worker when the replacement dies before coming online", () => {
+  it("keeps the old worker in service when the replacement dies before coming online", async () => {
     const { drainer } = makeDrainer();
     const oldWorker = stuckWorker(1);
     const newWorker = new MockWorker(2);
 
-    drainer.recycle(oldWorker, newWorker);
+    const handle = drainer.recycle(oldWorker, newWorker);
     newWorker.emit("exit", 1, null);
+    await vi.advanceTimersByTimeAsync(0);
 
-    expect(oldWorker.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldWorker.isConnected()).toBe(true); // never drained
+    expect(oldWorker.disconnect).not.toHaveBeenCalled();
+    await expect(handle.settled).resolves.toBe(true);
   });
 
   it("escalates SIGTERM at shutdown.timeoutMs then SIGKILL after sigtermDelayMs + sigintDelayMs", async () => {
@@ -141,20 +144,22 @@ describe("DrainCoordinator", () => {
     expect(metrics.forcedKills).toBe(0);
   });
 
-  it("drains the old worker when the replacement never comes online (failsafe)", async () => {
+  it("kills a replacement stuck before online and keeps the old worker (failsafe)", async () => {
     const { drainer } = makeDrainer();
     const oldWorker = stuckWorker(1);
     const newWorker = new MockWorker(2); // never online, never exits
 
-    drainer.recycle(oldWorker, newWorker);
+    const handle = drainer.recycle(oldWorker, newWorker);
 
     // Failsafe budget = timeoutMs + sigtermDelayMs + sigintDelayMs + 5s = 6.5s
     await vi.advanceTimersByTimeAsync(6_499);
     expect(oldWorker.isConnected()).toBe(true);
+    expect(newWorker.process.kill).not.toHaveBeenCalledWith("SIGKILL");
 
     await vi.advanceTimersByTimeAsync(2);
-    expect(oldWorker.isConnected()).toBe(false); // drained
-    expect(oldWorker.disconnect).toHaveBeenCalledTimes(1); // exactly once — no double drain
+    expect(newWorker.process.kill).toHaveBeenCalledWith("SIGKILL");
+    expect(oldWorker.isConnected()).toBe(true); // old worker still serving
+    await expect(handle.settled).resolves.toBe(true);
   });
 
   it("skips the failsafe when shutdown is in progress", async () => {
