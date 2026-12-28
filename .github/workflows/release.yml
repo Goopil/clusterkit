@@ -56,7 +56,7 @@ jobs:
 
       - name: Create Version Packages PR or publish to npm
         id: changesets
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a
         with:
           version-script: pnpm run version-packages
           publish-script: pnpm run ci:publish
