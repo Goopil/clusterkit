@@ -130,35 +130,53 @@ export class RestartCoordinator {
       process.exitCode = 1;
     }
 
-    if (this.crashTracker.isTripped()) {
-      const tripInfo = { crashCount: this.crashTracker.count, windowMs: this.cfg.restart.crashWindowMs };
-      this.log?.error("Crash loop detected — stopping restarts", tripInfo);
-      // A tripped breaker self-terminates the primary once the fleet drains,
-      // and exit 0 would mask the crash. Cleared by resetCircuitBreaker() or
-      // restored capacity (Orchestrator.handleWorkerOnline).
-      process.exitCode = 1;
-      this.releaseEmptyFleetHold(); // no more forks are coming — let the loop drain
-      // The default logger is null: without this, a minimal setup loses
-      // restart capacity with zero output. One warning per trip.
-      if (!this.breakerWarningEmitted) {
-        this.breakerWarningEmitted = true;
-        process.emitWarning(
-          "Crash loop detected — stopping worker restarts. Fix the cause, then call resetCircuitBreaker() to re-arm.",
-          "ClusterKitCrashLoop",
-        );
-      }
-      this.deps.onBreakerTripped(tripInfo);
-      this.metrics.crashLoopBackoffs++;
-      return;
-    }
-
-    // Breaker no longer tripped (reset or window slid) — a future trip warns again
-    this.breakerWarningEmitted = false;
+    this.reactToBreakerIfTripped();
+    if (this.crashTracker.isTripped()) return;
 
     // Queue restart and process asynchronously
     this.pendingRestartQueue.push({ kind: "crash", workerId, code, signal });
     if (this.metrics.activeWorkers === 0) this.armEmptyFleetHold(); // before returning to the loop
     this.kickRestartQueue();
+  }
+
+  /**
+   * Record a failed replacement's crash without queueing a restart: the slot
+   * it was meant to fill is still occupied by the old worker, which stays in
+   * service. The circuit breaker still counts the crash — repeated failed
+   * replacements (e.g. a bad env overlay) trip it like any crash loop. No
+   * empty-fleet exit flag and no quarantine accounting: by definition the
+   * fleet still serves, and the slot is covered.
+   */
+  recordReplacementFailure(): void {
+    this.crashTracker.record();
+    this.reactToBreakerIfTripped();
+  }
+
+  /** Shared breaker-trip reaction: flag the exit code, warn once, notify. */
+  private reactToBreakerIfTripped(): void {
+    if (!this.crashTracker.isTripped()) {
+      // Breaker no longer tripped (reset or window slid) — a future trip warns again
+      this.breakerWarningEmitted = false;
+      return;
+    }
+    const tripInfo = { crashCount: this.crashTracker.count, windowMs: this.cfg.restart.crashWindowMs };
+    this.log?.error("Crash loop detected — stopping restarts", tripInfo);
+    // A tripped breaker self-terminates the primary once the fleet drains,
+    // and exit 0 would mask the crash. Cleared by resetCircuitBreaker() or
+    // restored capacity (Orchestrator.handleWorkerOnline).
+    process.exitCode = 1;
+    this.releaseEmptyFleetHold(); // no more forks are coming — let the loop drain
+    // The default logger is null: without this, a minimal setup loses
+    // restart capacity with zero output. One warning per trip.
+    if (!this.breakerWarningEmitted) {
+      this.breakerWarningEmitted = true;
+      process.emitWarning(
+        "Crash loop detected — stopping worker restarts. Fix the cause, then call resetCircuitBreaker() to re-arm.",
+        "ClusterKitCrashLoop",
+      );
+    }
+    this.deps.onBreakerTripped(tripInfo);
+    this.metrics.crashLoopBackoffs++;
   }
 
   /** A worker came online: live worker handles hold the event loop again. */

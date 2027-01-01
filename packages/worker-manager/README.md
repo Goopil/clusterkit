@@ -107,15 +107,16 @@ is what the container actually gets; `@goopil/clusterkit-sizing` can compute the
 
 ### `restart`
 
-| Option               | Type     | Default | Description                                                                                                                                                                                              |
-| -------------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crashThreshold`     | `number` | `5`     | Crash count before tripping circuit breaker                                                                                                                                                              |
-| `crashWindowMs`      | `number` | `60000` | Sliding window for crash counting                                                                                                                                                                        |
-| `backoffMs`          | `number` | `1000`  | Initial restart delay                                                                                                                                                                                    |
-| `maxBackoffMs`       | `number` | `30000` | Backoff upper bound                                                                                                                                                                                      |
-| `backoffMultiplier`  | `number` | `2`     | Exponential backoff multiplier                                                                                                                                                                           |
-| `stabilityWindowMs`  | `number` | `30000` | Crash-free time required to reset backoff (`0` = immediate reset)                                                                                                                                        |
-| `bootFailQuarantine` | `number` | `0`     | Consecutive boot failures (worker exits before its first `online`) before the slot is quarantined — the primary stops re-forking it while other workers serve (`0` disables). Remedy: `restartWorkers()` |
+| Option               | Type     | Default | Description                                                                                                                                                                                                 |
+| -------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crashThreshold`     | `number` | `5`     | Crash count before tripping circuit breaker                                                                                                                                                                 |
+| `crashWindowMs`      | `number` | `60000` | Sliding window for crash counting                                                                                                                                                                           |
+| `backoffMs`          | `number` | `1000`  | Initial restart delay                                                                                                                                                                                       |
+| `maxBackoffMs`       | `number` | `30000` | Backoff upper bound                                                                                                                                                                                         |
+| `backoffMultiplier`  | `number` | `2`     | Exponential backoff multiplier                                                                                                                                                                              |
+| `stabilityWindowMs`  | `number` | `30000` | Crash-free time required to reset backoff (`0` = immediate reset)                                                                                                                                           |
+| `bootFailQuarantine` | `number` | `0`     | Consecutive boot failures (worker exits before its first `online`) before the slot is quarantined — the primary stops re-forking it while other workers serve (`0` disables). Remedy: `restartWorkers()`    |
+| `readinessTimeoutMs` | `number` | `0`     | Max time a replacement has to signal readiness (`ctx.ready()`) before the worker it replaces is drained anyway. `0` = handshake disabled — the old worker is drained as soon as the replacement is `online` |
 
 Restart/backoff is cluster-level, not worker-local. Every non-graceful worker exit is recorded in the crash window and
 queued for replacement unless shutdown is already in progress or the circuit breaker has tripped. Replacements are
@@ -123,6 +124,19 @@ started one at a time through the restart queue, using the current backoff delay
 the crash does not reset the delay by itself; backoff resets only after a replacement has stayed online for
 `stabilityWindowMs` without another crash. This keeps partial flapping conservative while avoiding a full-cluster stop
 unless `crashThreshold` is reached inside `crashWindowMs`.
+
+#### Replacement fail-safe and readiness handshake
+
+A replaced worker is never drained unless its replacement can take over:
+
+- If the replacement crashes before it was ready (or hangs at boot and is killed at the drain budget), the recycle is
+  cancelled: the old worker keeps serving, the recycling mark is cleared (a later sweep can retry), and
+  `worker:replacement-failed` fires. The failed replacement still counts toward the crash circuit breaker, so repeated
+  failures trip it like any crash loop.
+- With `restart.readinessTimeoutMs > 0`, the old worker is drained only after the replacement calls `ctx.ready()` —
+  not merely `online`. If the replacement never signals ready, the drain proceeds at the ceiling (`readinessTimeoutMs`),
+  preserving the pre-handshake behavior for apps that do not adopt it. Use it when workers do slow initialization
+  (database connections, cache warm-up) and a drain on `online` would briefly reduce capacity.
 
 ### `shutdown`
 
@@ -212,6 +226,10 @@ interface WorkerStartContext {
   listen<T extends Listenable>(target: T, opts?: { port?: number | string; host?: string }): ReturnType<T["listen"]>;
   // Same as orchestrator.registerOnShutdown(cb).
   shutdown(cb: (signal: string) => void | Promise<void>): void;
+  // Signals that this worker is ready to serve traffic. Honoured when
+  // restart.readinessTimeoutMs > 0: the worker being replaced is only
+  // drained once its replacement has signalled ready (or at the ceiling).
+  ready(): void;
 }
 ```
 
@@ -220,6 +238,8 @@ interface WorkerStartContext {
   `getHttpServer()`.
 - Close stays explicit — register it with `shutdown(() => server.close())` (or a framework-specific close such as
   NestJS `app.close()`).
+- Call `ready()` once the worker can safely take traffic (server listening, dependencies connected) — with
+  `restart.readinessTimeoutMs > 0` this is what releases the drain of the worker it replaces.
 - `registerOnShutdown()` and `Orchestrator.getCapabilities()` remain available unchanged.
 
 ## Lifecycle and shutdown semantics
@@ -309,24 +329,25 @@ Use these with your Kubernetes liveness / readiness probes.
 
 ## Typed events (`OrchestratorEvents`)
 
-| Event                     | When it fires                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worker:online`           | A worker reaches the cluster online state.                                                                                                                                                                                                                                                                                                    |
-| `worker:exit`             | A worker exits, including graceful disconnects and crashes.                                                                                                                                                                                                                                                                                   |
-| `worker:crash`            | A worker exits non-gracefully and is recorded in the crash window.                                                                                                                                                                                                                                                                            |
-| `worker:restart`          | A replacement worker is forked after restart backoff.                                                                                                                                                                                                                                                                                         |
-| `worker:draining`         | A worker was marked for replacement, before the network drain starts — the moment new work should stop being routed to it: `{ workerId, pid, reason }`.                                                                                                                                                                                       |
-| `worker:recycle`          | A worker is replaced through the bounded drain. `reason` is `"maxAge"` (default), `"rss"` (`workers.maxRssMb` exceeded), `"wedged"` (heartbeat silent for `health.wedgedTimeoutMs`), or `"lag"` (event-loop lag above `health.maxEventLoopLagMs` for `health.lagRecycleBeats` consecutive beats, or a single beat above `health.lagSpikeMs`). |
-| `worker:health`           | A worker reported health (requires `health.heartbeatMs > 0`): `{ workerId, pid, rss, heapUsed, eventLoopLagMs }`.                                                                                                                                                                                                                             |
-| `worker:wedged`           | A worker's heartbeat was silent for `health.wedgedTimeoutMs` — it is recycled through the bounded drain: `{ workerId, pid, silentMs }`.                                                                                                                                                                                                       |
-| `worker:quarantined`      | A slot was quarantined after `restart.bootFailQuarantine` consecutive boot failures while other workers serve: `{ consecutiveBootFailures }`.                                                                                                                                                                                                 |
-| `fleet:degraded`          | `active < target` persisted for `health.degradedAfterMs`: `{ target, active }`.                                                                                                                                                                                                                                                               |
-| `fleet:recovered`         | Capacity restored to target: `{ target, active, degradedDurationMs }`.                                                                                                                                                                                                                                                                        |
-| `shutdown:start`          | Primary shutdown coordination starts for `SIGTERM` or `SIGINT`.                                                                                                                                                                                                                                                                               |
-| `shutdown:complete`       | Primary shutdown has finished — emitted after user shutdown callbacks and plugin `uninstall()`, in every mode. Plugins doing final work must do it in `uninstall()`: their `shutdown:complete` listener is removed before the event fires.                                                                                                    |
-| `circuit-breaker:tripped` | Crash count reached `restart.crashThreshold` inside `restart.crashWindowMs`.                                                                                                                                                                                                                                                                  |
-| `restart:start`           | A hot restart cycle begins via `restartWorkers()`.                                                                                                                                                                                                                                                                                            |
-| `restart:complete`        | A hot restart cycle finishes — all targeted workers replaced.                                                                                                                                                                                                                                                                                 |
+| Event                       | When it fires                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker:online`             | A worker reaches the cluster online state.                                                                                                                                                                                                                                                                                                    |
+| `worker:exit`               | A worker exits, including graceful disconnects and crashes.                                                                                                                                                                                                                                                                                   |
+| `worker:crash`              | A worker exits non-gracefully and is recorded in the crash window.                                                                                                                                                                                                                                                                            |
+| `worker:restart`            | A replacement worker is forked after restart backoff.                                                                                                                                                                                                                                                                                         |
+| `worker:draining`           | A worker was marked for replacement, before the network drain starts — the moment new work should stop being routed to it: `{ workerId, pid, reason }`.                                                                                                                                                                                       |
+| `worker:recycle`            | A worker is replaced through the bounded drain. `reason` is `"maxAge"` (default), `"rss"` (`workers.maxRssMb` exceeded), `"wedged"` (heartbeat silent for `health.wedgedTimeoutMs`), or `"lag"` (event-loop lag above `health.maxEventLoopLagMs` for `health.lagRecycleBeats` consecutive beats, or a single beat above `health.lagSpikeMs`). |
+| `worker:health`             | A worker reported health (requires `health.heartbeatMs > 0`): `{ workerId, pid, rss, heapUsed, eventLoopLagMs }`.                                                                                                                                                                                                                             |
+| `worker:wedged`             | A worker's heartbeat was silent for `health.wedgedTimeoutMs` — it is recycled through the bounded drain: `{ workerId, pid, silentMs }`.                                                                                                                                                                                                       |
+| `worker:quarantined`        | A slot was quarantined after `restart.bootFailQuarantine` consecutive boot failures while other workers serve: `{ consecutiveBootFailures }`.                                                                                                                                                                                                 |
+| `worker:replacement-failed` | A replacement failed before it could take over (crashed, or killed at boot after hanging): its old worker stays in service and the recycle is cancelled — listeners that stopped routing at `worker:draining` can resume: `{ oldWorkerId, replacementWorkerId, pid }`.                                                                        |
+| `fleet:degraded`            | `active < target` persisted for `health.degradedAfterMs`: `{ target, active }`.                                                                                                                                                                                                                                                               |
+| `fleet:recovered`           | Capacity restored to target: `{ target, active, degradedDurationMs }`.                                                                                                                                                                                                                                                                        |
+| `shutdown:start`            | Primary shutdown coordination starts for `SIGTERM` or `SIGINT`.                                                                                                                                                                                                                                                                               |
+| `shutdown:complete`         | Primary shutdown has finished — emitted after user shutdown callbacks and plugin `uninstall()`, in every mode. Plugins doing final work must do it in `uninstall()`: their `shutdown:complete` listener is removed before the event fires.                                                                                                    |
+| `circuit-breaker:tripped`   | Crash count reached `restart.crashThreshold` inside `restart.crashWindowMs`.                                                                                                                                                                                                                                                                  |
+| `restart:start`             | A hot restart cycle begins via `restartWorkers()`.                                                                                                                                                                                                                                                                                            |
+| `restart:complete`          | A hot restart cycle finishes — all targeted workers replaced.                                                                                                                                                                                                                                                                                 |
 
 > **Stop accepting early on `worker:draining`** — for TCP, the listening socket and the established connections are
 > separate: calling `server.close()` in the `worker:draining` handler removes the worker from the `SO_REUSEPORT` group

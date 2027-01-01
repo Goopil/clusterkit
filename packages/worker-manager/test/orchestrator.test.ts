@@ -1383,16 +1383,15 @@ describe("Orchestrator", () => {
       orchestrator.on("restart:start", (d) => restartStartEvents.push(d));
       orchestrator.on("restart:complete", (d) => restartCompleteEvents.push(d));
 
-      // Replacements never reach "online" (OOM at boot): the drain escalation
-      // in handleWorkerRecycle never arms, so only the bounded exit wait in
-      // restartWorkers() can unblock the roll.
+      // Replacements never reach "online" (OOM at boot): the failsafe kills
+      // them at the drain budget and the roll completes with nothing restarted.
       const forkSpy = mockForkNeverOnline();
 
       const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "stuck" });
       expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
 
       expect(restartCompleteEvents).toHaveLength(1);
-      expect(restartCompleteEvents[0].restartedWorkerIds).toEqual([1, 2]);
+      expect(restartCompleteEvents[0].restartedWorkerIds).toEqual([]);
 
       // restartInProgress must be released — a second call is not ignored.
       forkSpy.mockRestore();
@@ -1405,33 +1404,72 @@ describe("Orchestrator", () => {
       expect(restartCompleteEvents).toHaveLength(2);
     });
 
-    it("forces SIGKILL when old worker never exits during restart", async () => {
+    it("readiness handshake: old worker drains only after the replacement signals ready", async () => {
+      vi.useFakeTimers();
+      const orchestrator = await setupPrimary(1, {
+        restart: { readinessTimeoutMs: 5_000 },
+        ...FAST_SHUTDOWN,
+      });
+
+      const oldWorker = mockCluster.workers[1]!;
+      oldWorker.autoExitOnDisconnect = true;
+
+      const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "ready-test" });
+      await vi.advanceTimersByTimeAsync(0); // replacement forks + comes online
+
+      const replacementId = Math.max(...Object.keys(mockCluster.workers).map(Number));
+      expect(oldWorker.isConnected()).toBe(true); // gate holds
+
+      // The replacement signals readiness over IPC.
+      mockCluster.workers[replacementId]!.emit("message", { type: "__wm:ready" });
+      expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
+
+      expect(oldWorker.isDead()).toBe(true); // drained after ready
+    });
+
+    it("SIGKILLs a hung replacement, not the old worker", async () => {
       vi.useFakeTimers();
       const orchestrator = await setupPrimary(2, FAST_SHUTDOWN);
 
       const oldWorker = mockCluster.workers[1]!;
-      // The old worker ignores the drain: no auto-exit. SIGKILL from the
-      // bounded wait is the only way out — after it the worker emits "exit"
-      // and the wait settles via the grace-period listener.
-      oldWorker.process.kill.mockImplementation(() => {
-        setImmediate(() => oldWorker.simulateGracefulExit());
-      });
-
-      mockForkNeverOnline();
+      const forkSpy = mockForkNeverOnline();
 
       const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "test" });
       expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
 
-      expect(oldWorker.process.kill).toHaveBeenCalledWith("SIGKILL");
-      // Worker 1 is killed by the restart bounded wait alone (its drain
-      // escalation is cleared when the SIGKILL lands): SIGKILL without a
-      // prior SIGTERM.
-      expect(oldWorker.process.kill).not.toHaveBeenCalledWith("SIGTERM");
-      // Worker 1: bounded-wait SIGKILL. Worker 2 ignores signals entirely, so
-      // after its bounded-wait SIGKILL the drain escalation armed by the
-      // recycle failsafe (#144 — previously it never armed when the
-      // replacement never came online) runs to completion: SIGTERM, SIGKILL.
-      expect(orchestrator.getMetrics().forcedKills).toBe(3);
+      // The stuck replacement was killed by the drain failsafe; the old
+      // worker was never signalled.
+      expect(forkSpy.mock.results.length).toBeGreaterThan(0);
+      const hungReplacement = Object.values(mockCluster.workers).find((w) => w!.id > 1000)!;
+      expect(hungReplacement.process.kill).toHaveBeenCalledWith("SIGKILL");
+      expect(oldWorker.process.kill).not.toHaveBeenCalled();
+      expect(oldWorker.isDead()).toBe(false);
+      forkSpy.mockRestore();
+    });
+
+    it("trips the breaker after repeated failed replacements", async () => {
+      vi.useFakeTimers();
+      const orchestrator = await setupPrimary(1, { restart: { crashThreshold: 1, backoffMs: 0 }, ...FAST_SHUTDOWN });
+
+      const trippedEvents: Array<{ crashCount: number }> = [];
+      orchestrator.on("circuit-breaker:tripped", (d) => trippedEvents.push(d));
+
+      // Replacements crash before ever emitting "online" (cluster exit relayed).
+      let doomedId = 1000;
+      vi.spyOn(mockCluster, "fork").mockImplementation((_env?: NodeJS.ProcessEnv) => {
+        const worker = new MockWorker(doomedId++);
+        mockCluster.workers[worker.id] = worker;
+        worker.on("exit", (code, signal) => mockCluster.emit("exit", worker, code, signal));
+        setImmediate(() => worker.simulateCrash(1, null));
+        return worker;
+      });
+
+      const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "test" });
+      expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
+
+      // The failed replacement was recorded through the same breaker.
+      expect(trippedEvents).toHaveLength(1);
+      expect(orchestrator.getHealth().ready).toBe(false);
     });
 
     it("does not emit restart:complete when shutdown aborts the roll", async () => {
@@ -1479,19 +1517,21 @@ describe("Orchestrator", () => {
       await shutdownPromise;
     });
 
-    it("drains the old worker when the replacement dies before coming online", async () => {
+    it("keeps the old workers in service when replacements crash before online", async () => {
       vi.useFakeTimers();
       const orchestrator = await setupPrimary(2, FAST_SHUTDOWN);
 
-      for (const w of Object.values(mockCluster.workers)) {
-        w!.autoExitOnDisconnect = true;
-      }
+      const failedEvents: Array<{ oldWorkerId: number; replacementWorkerId: number }> = [];
+      orchestrator.on("worker:replacement-failed", (d) => failedEvents.push(d));
 
-      // Replacement crashes before ever emitting "online".
+      // Replacements crash before ever emitting "online". The mock harness
+      // does not relay worker-level exit to the cluster automatically
+      // (real node:cluster emits both) — wire the relay like production.
       let doomedId = 1000;
       vi.spyOn(mockCluster, "fork").mockImplementation((_env?: NodeJS.ProcessEnv) => {
         const worker = new MockWorker(doomedId++);
         mockCluster.workers[worker.id] = worker;
+        worker.on("exit", (code, signal) => mockCluster.emit("exit", worker, code, signal));
         setImmediate(() => worker.simulateCrash(1, null));
         return worker;
       });
@@ -1499,9 +1539,13 @@ describe("Orchestrator", () => {
       const restartPromise = orchestrator.restartWorkers({ staggerMs: 0, reason: "test" });
       expect(await settleWithinBudget(restartPromise, 30_000)).toBe("resolved");
 
-      // Old workers were drained despite the never-online replacements.
-      expect(mockCluster.workers[1]?.isDead()).toBe(true);
-      expect(mockCluster.workers[2]?.isDead()).toBe(true);
+      // Old workers were NOT drained: they are still serving.
+      expect(mockCluster.workers[1]?.isDead()).toBe(false);
+      expect(mockCluster.workers[2]?.isDead()).toBe(false);
+      expect(failedEvents).toHaveLength(2);
+
+      // No duplicate fork: exactly one replacement per old worker.
+      expect(Object.keys(mockCluster.workers).length).toBe(4);
     });
 
     // --------------------------------------------------------------------------

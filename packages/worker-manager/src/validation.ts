@@ -157,6 +157,11 @@ function validateRestartOptions(restart: RestartConfig): void {
       throw new WorkerManagerValidationError("restart.bootFailQuarantine", "must be a non-negative integer");
     }
   }
+  if (restart.readinessTimeoutMs !== undefined) {
+    if (!Number.isInteger(restart.readinessTimeoutMs) || restart.readinessTimeoutMs < 0) {
+      throw new WorkerManagerValidationError("restart.readinessTimeoutMs", "must be a non-negative integer");
+    }
+  }
 }
 
 function validateShutdownOptions(shutdown: ShutdownConfig): void {
@@ -268,6 +273,7 @@ const DEFAULTS = {
     backoffMultiplier: 2,
     stabilityWindowMs: 30_000,
     bootFailQuarantine: 0,
+    readinessTimeoutMs: 0,
   },
   shutdown: {
     timeoutMs: 12_000,
@@ -301,6 +307,7 @@ const KNOWN_SECTION_KEYS: Record<string, Set<string>> = {
     "backoffMultiplier",
     "stabilityWindowMs",
     "bootFailQuarantine",
+    "readinessTimeoutMs",
   ]),
   shutdown: new Set(["timeoutMs", "ackTimeoutMs", "messagePrefix", "sigtermDelayMs", "sigintDelayMs"]),
   health: new Set([
@@ -379,6 +386,7 @@ export function validateConfig(config: OrchestratorConfig = {}): ResolvedConfig 
       backoffMultiplier: restart.backoffMultiplier ?? DEFAULTS.restart.backoffMultiplier,
       stabilityWindowMs: restart.stabilityWindowMs ?? DEFAULTS.restart.stabilityWindowMs,
       bootFailQuarantine: restart.bootFailQuarantine ?? DEFAULTS.restart.bootFailQuarantine,
+      readinessTimeoutMs: restart.readinessTimeoutMs ?? DEFAULTS.restart.readinessTimeoutMs,
     },
     shutdown: {
       timeoutMs: shutdown.timeoutMs ?? DEFAULTS.shutdown.timeoutMs,

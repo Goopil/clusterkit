@@ -64,6 +64,10 @@ export interface RestartConfig {
   /** Consecutive crashes before the worker's first online that quarantine the slot
    * (stop re-forking it while other workers serve). 0 = disabled. @default 0 */
   bootFailQuarantine?: number;
+  /** Max time in ms a replacement worker has to signal readiness (`ctx.ready()`)
+   * before the worker it replaces is drained anyway. 0 = handshake disabled —
+   * the old worker is drained as soon as the replacement is online. @default 0 */
+  readinessTimeoutMs?: number;
 }
 
 export interface ShutdownConfig {
@@ -135,6 +139,7 @@ export type ResolvedConfig = {
     backoffMultiplier: number;
     stabilityWindowMs: number;
     bootFailQuarantine: number;
+    readinessTimeoutMs: number;
   };
   shutdown: {
     timeoutMs: number;
@@ -208,6 +213,11 @@ export interface OrchestratorEvents {
   "worker:health": [data: WorkerHealthReport];
   "worker:wedged": [data: { workerId: number; pid: number; silentMs: number }];
   "worker:quarantined": [data: { consecutiveBootFailures: number }];
+  /** A replacement worker failed before taking over (crashed, or killed at
+   * boot after hanging): its old worker was left in service and the recycle
+   * was cancelled. Listeners that stopped routing work at `worker:draining`
+   * can resume routing on this event. */
+  "worker:replacement-failed": [data: { oldWorkerId: number; replacementWorkerId: number; pid: number }];
   "fleet:degraded": [data: { target: number; active: number }];
   "fleet:recovered": [data: { target: number; active: number; degradedDurationMs: number }];
 }

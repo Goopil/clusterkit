@@ -344,6 +344,14 @@ describe("validation", () => {
       });
       expect(resolved.workers.maxRssMb).toBe(0);
       expect(resolved.restart.bootFailQuarantine).toBe(0);
+      expect(resolved.restart.readinessTimeoutMs).toBe(0);
+    });
+
+    it("accepts a non-negative readinessTimeoutMs", () => {
+      const resolved = validateConfig({ restart: { readinessTimeoutMs: 30_000 } });
+      expect(resolved.restart.readinessTimeoutMs).toBe(30_000);
+      expect(() => validateConfig({ restart: { readinessTimeoutMs: -1 } })).toThrow(WorkerManagerValidationError);
+      expect(() => validateConfig({ restart: { readinessTimeoutMs: 1.5 } })).toThrow(WorkerManagerValidationError);
     });
 
     it("accepts a valid health config and rss/quarantine options", () => {
