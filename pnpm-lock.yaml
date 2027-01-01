@@ -27,7 +27,7 @@ catalogs:
       version: 5.0.5
 
 overrides:
-  js-yaml@>=4.2.0 <4.3.2: '>=4.3.2 <5'
+  js-yaml@>=4.2.0 <4.3.3: '>=4.3.3 <5'
   uuid@>=8.0.0 <11.1.1: '>=11.1.1'
   basic-ftp@<=6.2.3: '>=6.2.4'
   chokidar@<5.0.0: ^5.0.0
@@ -38,7 +38,7 @@ overrides:
   ip-address@<10.7.4: ^10.7.4
   body-parser@<2.4.0: ^2.4.0
   multer@<2.5.0: ^2.5.0
-  ws@>=8.0.0 <8.23.0: ^8.23.0
+  ws@>=8.0.0 <8.23.4: ^8.23.4
   semver@<7.8.6: '>=7.8.6 <8'
 
 importers:
@@ -2244,8 +2244,8 @@ packages:
   js-tokens@10.0.3:
     resolution: {integrity: sha512-hnxC4JqFGFv1VxK/R5b7j+0IrrwQlaGkMk/QDe6Ft3J58/5EPrsIMuvjwoxGwtemG98IKH0XtgE1nBOxfImggA==}
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
   json-schema-ref-resolver@3.0.1:
@@ -3076,8 +3076,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3692,7 +3692,7 @@ snapshots:
       debug: 4.3.7
       eventemitter2: 6.4.9
       extrareqp2: 1.0.0(debug@4.3.7)
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -4710,7 +4710,7 @@ snapshots:
 
   js-tokens@10.0.3: {}
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
@@ -4973,14 +4973,14 @@ snapshots:
       glob-parent: 5.1.2
       is-binary-path: 2.1.0
       is-glob: 4.0.3
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       normalize-path: 3.0.0
       pidusage: 4.1.0
       pm2-deploy: 1.0.2
       readdirp: 3.6.0
       semver: 7.8.6
       tx2: 1.0.5
-      ws: 8.23.1
+      ws: 8.23.4
     optionalDependencies:
       fsevents: 2.3.3
     transitivePeerDependencies:
@@ -5518,7 +5518,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   y18n@5.0.8: {}
 
