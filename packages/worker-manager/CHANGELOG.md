@@ -1,5 +1,15 @@
 # @goopil/clusterkit
 
+## 2.4.0
+
+### Minor Changes
+
+- [#307](https://github.com/Goopil/clusterkit/pull/307) [`c8b4196`](https://github.com/Goopil/clusterkit/commit/c8b4196259bf246523051fcecf15ae5aea495d0a) Thanks [@Goopil](https://github.com/Goopil)! - Replacement lifecycle fail-safe: a replacement that crashes before it was ready (or hangs at boot) no longer drains the
+  healthy worker it replaces — the recycle is cancelled, the old worker keeps serving, and a new
+  `worker:replacement-failed` event fires. Failed replacements still count toward the crash-loop circuit breaker. Also
+  adds an opt-in readiness handshake (`restart.readinessTimeoutMs` + `ctx.ready()`): with the handshake enabled, a
+  replaced worker is drained only after its replacement signals readiness, instead of at the cluster `online` event.
+
 ## 2.3.0
 
 ### Minor Changes
